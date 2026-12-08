@@ -7,6 +7,8 @@ const CANCEL_SLOT_CHANNEL_ID = '1344620122094174281'
 const SCRIM_BANNER_URL =
   'https://cdn.discordapp.com/attachments/1271056489204940943/1391293235489673226/Copy_of_Simple_Full_Photo_Film_Production_LinkedIn_Banner.gif'
 const SCRIM_REGISTRATION_GIF_ASSET_ID = '1391293820695609416'
+const SCRIM_STARTER_GIF_MESSAGE_ID =
+  process.env.SCRIM_STARTER_GIF_MESSAGE_ID?.trim() || '1579490637458448466'
 const EMS_DISCORD_USER_ID = '294888876940460033'
 const SCRIM_REGISTRATION_OPENER_IDS = new Set([
   EMS_DISCORD_USER_ID,
@@ -182,37 +184,70 @@ function isGifUrl(value) {
   return /(?:\.gif(?:$|[?#])|tenor\.com|giphy\.com)/i.test(value ?? '')
 }
 
-export function isScrimBanner(message) {
-  if (parseRegistrationContent(message.content).length > 0) return false
-  const signalValues = [
-    message.content,
-    ...[...message.attachments.values()].flatMap((attachment) => [attachment.name, attachment.url]),
-    ...message.embeds.flatMap((embed) => [
+function messageMediaSources(message) {
+  return [
+    message,
+    ...[...(message.messageSnapshots?.values?.() ?? [])],
+  ]
+}
+
+export function isScrimBanner(message, botUserId = clientValue?.user?.id) {
+  if (parseRegistrationContent(message.content ?? '').length > 0) return false
+  const sources = messageMediaSources(message)
+  const signalValues = sources.flatMap((source) => [
+    source.id,
+    source.content,
+    ...[...(source.attachments?.values?.() ?? [])].flatMap((attachment) => [
+      attachment.id,
+      attachment.name,
+      attachment.url,
+    ]),
+    ...(source.embeds ?? []).flatMap((embed) => [
       embed.url,
       embed.image?.url,
+      embed.image?.proxyURL,
       embed.thumbnail?.url,
+      embed.thumbnail?.proxyURL,
       embed.video?.url,
+      embed.video?.proxyURL,
     ]),
-  ]
-  const contentLooksLikeGif = isGifUrl(message.content)
-  const attachmentLooksLikeGif = [...message.attachments.values()].some(
-    (attachment) =>
-      attachment.contentType?.includes('gif') ||
-      /\.gif$/i.test(attachment.name ?? '') ||
-      isGifUrl(attachment.url),
+  ])
+  const isGif = sources.some((source) => {
+    const contentLooksLikeGif = isGifUrl(source.content)
+    const attachmentLooksLikeGif = [...(source.attachments?.values?.() ?? [])].some(
+      (attachment) =>
+        attachment.contentType?.includes('gif') ||
+        /\.gif$/i.test(attachment.name ?? '') ||
+        isGifUrl(attachment.url),
+    )
+    const embedLooksLikeGif = (source.embeds ?? []).some(
+      (embed) =>
+        (embed.data?.type ?? embed.type) === 'gifv' ||
+        /tenor|giphy/i.test(embed.provider?.name ?? '') ||
+        [
+          embed.url,
+          embed.image?.url,
+          embed.image?.proxyURL,
+          embed.thumbnail?.url,
+          embed.thumbnail?.proxyURL,
+          embed.video?.url,
+          embed.video?.proxyURL,
+        ].some(isGifUrl),
+    )
+    return contentLooksLikeGif || attachmentLooksLikeGif || embedLooksLikeGif
+  })
+  const isConfiguredStarterMessage = Boolean(
+    SCRIM_STARTER_GIF_MESSAGE_ID && signalValues.includes(SCRIM_STARTER_GIF_MESSAGE_ID),
   )
-  const embedLooksLikeGif = message.embeds.some(
-    (embed) =>
-      embed.type === 'gifv' ||
-      /tenor|giphy/i.test(embed.provider?.name ?? '') ||
-      [embed.url, embed.image?.url, embed.thumbnail?.url, embed.video?.url].some(isGifUrl),
-  )
-  const isGif = contentLooksLikeGif || attachmentLooksLikeGif || embedLooksLikeGif
   const isAuthorizedSender = SCRIM_REGISTRATION_OPENER_IDS.has(message.author?.id)
+  const isBotStarter = Boolean(botUserId && message.author?.id === botUserId)
   const isOfficialSignal = signalValues.some((value) =>
     value?.includes(SCRIM_REGISTRATION_GIF_ASSET_ID),
   )
-  return isGif && (isAuthorizedSender || isOfficialSignal)
+  return (
+    isConfiguredStarterMessage ||
+    (isGif && (isAuthorizedSender || isBotStarter || isOfficialSignal))
+  )
 }
 
 function teamVariants(team) {
@@ -609,7 +644,9 @@ async function reconstructCurrentCycle() {
   const messages = [...(await registrationChannel.messages.fetch({ limit: 100, cache: false })).values()].sort(
     (left, right) => left.createdTimestamp - right.createdTimestamp,
   )
-  const latestBanner = [...messages].reverse().find(isScrimBanner)
+  const latestBanner = [...messages]
+    .reverse()
+    .find((message) => isScrimBanner(message, clientValue?.user?.id))
   if (!latestBanner) return
   openRegistration(latestBanner)
 
@@ -701,11 +738,12 @@ async function reply(message, content) {
 }
 
 async function handleRegistration(message) {
-  if (isScrimBanner(message)) {
+  if (isScrimBanner(message, clientValue?.user?.id)) {
     openRegistration(message, { createNewBoard: true })
     await syncBoard()
     return
   }
+  if (message.author?.bot) return
 
   const registration = validateRegistrationContent(message.content)
   if (!state.registrationOpen || !registration.valid) {
@@ -806,22 +844,42 @@ async function handleMessageMutation(message, deleted) {
     currentMessage = await currentMessage.fetch().catch(() => null)
     if (!currentMessage) return
   }
-  if (currentMessage.author?.bot) return
+  const botUserId = clientValue?.user?.id
+  const isCurrentCycleStarter =
+    currentMessage.channelId === REGISTRATION_CHANNEL_ID &&
+    currentMessage.id === state.cycleStartMessageId
 
   if (
-    currentMessage.channelId === REGISTRATION_CHANNEL_ID &&
-    currentMessage.id === state.cycleStartMessageId &&
-    (deleted || !isScrimBanner(currentMessage))
+    isCurrentCycleStarter &&
+    (deleted || !isScrimBanner(currentMessage, botUserId))
   ) {
     closeRegistration()
     await syncBoard()
+    return
+  }
+  if (
+    currentMessage.author?.bot &&
+    !(
+      !deleted &&
+      currentMessage.channelId === REGISTRATION_CHANNEL_ID &&
+      isScrimBanner(currentMessage, botUserId) &&
+      currentMessage.id !== state.cycleStartMessageId
+    )
+  ) {
     return
   }
 
   await reconstructCurrentCycle()
   await syncBoard()
 
-  if (deleted || currentMessage.channelId !== REGISTRATION_CHANNEL_ID || isScrimBanner(currentMessage)) return
+  if (
+    deleted ||
+    currentMessage.author?.bot ||
+    currentMessage.channelId !== REGISTRATION_CHANNEL_ID ||
+    isScrimBanner(currentMessage, botUserId)
+  ) {
+    return
+  }
   const registration = validateRegistrationContent(currentMessage.content)
   await setRegistrationReaction(
     currentMessage,
@@ -880,13 +938,17 @@ export function installScrimAutomation(client) {
   })
 
   client.on(Events.MessageCreate, (message) => {
-    if (message.author.bot || !message.inGuild()) return
-    if (containsLinkKeyword(message.content)) return
+    if (!message.inGuild()) return
     if (message.channelId === REGISTRATION_CHANNEL_ID) {
+      const starterBanner = isScrimBanner(message, client.user?.id)
+      if (message.author?.bot && !starterBanner) return
+      if (!starterBanner && containsLinkKeyword(message.content)) return
       if (!claimMessage(message.id)) return
       queue(() => handleRegistration(message))
       return
     }
+    if (message.author?.bot) return
+    if (containsLinkKeyword(message.content)) return
     if (message.channelId === CANCEL_SLOT_CHANNEL_ID) {
       if (!claimMessage(message.id)) return
       queue(() => handleCancellation(message))

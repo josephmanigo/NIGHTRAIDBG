@@ -95,6 +95,10 @@ import { formatNickname } from './name-format.js'
 import { containsLinkKeyword, NIGHTRAID_SERVER_INVITE_URL } from './server-link.js'
 import { containsJoinNRKeyword, formatJoinNRReply, fetchAndFormatJoinNRReply } from './join-nr.js'
 import { installScrimAutomation } from './scrim-automation.js'
+import {
+  installScrimAnnouncementAutomation,
+  SCRIM_ANNOUNCEMENT_TEST_COMMAND,
+} from './scrim-announcements.js'
 import { createDiscordBotDashboardService } from './dashboard-service.js'
 import {
   discordBotApplicationId,
@@ -150,6 +154,7 @@ const COMMAND_DEFINITIONS = [
   { name: NIGHTRAID_RULES_COMMAND_NAME, description: 'Show the NIGHTRAID clan rules.' },
   { name: SCRIM_RULES_COMMAND_NAME, description: 'Show the official NIGHTRAID scrim mechanics.' },
   ANNOUNCE_COMMAND,
+  SCRIM_ANNOUNCEMENT_TEST_COMMAND,
   DUCK_RACE_COMMAND,
   GUESS_THE_NUMBER_COMMAND,
   GUESS_THE_WORD_COMMAND,
@@ -447,9 +452,9 @@ const client = new Client({
     },
   },
 })
-// The bot installs ~25 interactionCreate and ~11 messageCreate handlers across
+// The bot installs ~26 interactionCreate and ~11 messageCreate handlers across
 // its workflow modules, well above Node's default EventEmitter limit of 10.
-client.setMaxListeners(30)
+client.setMaxListeners(35)
 
 // Deduplicate messages across gateway reconnects/replays. Without this, the
 // bot can reply twice to the same message when Discord re-delivers it.
@@ -571,6 +576,9 @@ installGameResultsIntake(client, {
     gameResultsReview.startAutomaticTally(submission, interaction),
 })
 installAnnounceWorkflow(client, {
+  errorReporter: gameResultsErrorReporter,
+})
+installScrimAnnouncementAutomation(client, {
   errorReporter: gameResultsErrorReporter,
 })
 const nrtRewards = installNrtRewardsWorkflow(client, {

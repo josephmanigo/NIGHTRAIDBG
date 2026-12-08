@@ -4,7 +4,7 @@ import { parseSocialUrl } from './social-tracker/url-parser.js'
 
 const MODULE_COMMANDS = Object.freeze({
   rules: ['rules', 'nrules', 'scrimrules'],
-  announcements: ['announce'],
+  announcements: ['announce', 'test'],
   minigames: ['guessthenumber', 'guesstheword', 'guesstheemoji', 'duckrace', 'endgame'],
   leaderboards: ['winner', 'leaderboard', 'nrtleaderboard', 'nrtshop', 'shopconfig', 'nrtadd', 'minusnrt'],
   music: ['music', 'skip', 'stop', 'queue'],
